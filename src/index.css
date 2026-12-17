@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family: var(--font-sans);
+  }
+}
+
+@keyframes candy-pop {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.7;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes candy-hint-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.09);
+  }
+}
+
+.animate-candy-pop {
+  animation: candy-pop 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-candy-hint {
+  animation: candy-hint-pulse 900ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-candy-pop,
+  .animate-candy-hint {
+    animation: none !important;
+  }
+}

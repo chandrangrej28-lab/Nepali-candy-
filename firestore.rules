@@ -1,0 +1,196 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidWithdrawalMap(w) {
+      return w is map
+        && w.keys().hasAll(['id', 'amount', 'esewaId', 'accountName', 'requestedAt', 'unlockAt', 'emailTapped', 'emailMessageSent'])
+        && w.keys().hasOnly(['id', 'amount', 'esewaId', 'accountName', 'requestedAt', 'unlockAt', 'emailTapped', 'emailMessageSent'])
+        && w.id is string && w.id.size() >= 3 && w.id.size() <= 40
+        && w.amount is int && w.amount >= 100 && w.amount <= 100000
+        && w.esewaId is string && w.esewaId.matches('^\\d{10}$')
+        && w.accountName is string && w.accountName.size() >= 2 && w.accountName.size() <= 80
+        && w.requestedAt is int && w.requestedAt > 0
+        && w.unlockAt is int && w.unlockAt > w.requestedAt
+        && w.emailTapped is bool
+        && w.emailMessageSent is bool;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'coins',
+          'currentLevel',
+          'levelsCompleted',
+          'bestScore',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'coins',
+          'currentLevel',
+          'levelsCompleted',
+          'bestScore',
+          'lastWithdrawalAt',
+          'activeWithdrawal',
+          'starterBonusClaimed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 150
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.coins is int && data.coins >= 0 && data.coins <= 10000000
+        && data.currentLevel is int && data.currentLevel >= 1 && data.currentLevel <= 1000000
+        && data.levelsCompleted is int && data.levelsCompleted >= 0 && data.levelsCompleted <= 1000000
+        && data.bestScore is int && data.bestScore >= 0 && data.bestScore <= 100000000
+        && (!data.keys().hasAny(['lastWithdrawalAt']) || data.lastWithdrawalAt == null || (data.lastWithdrawalAt is int && data.lastWithdrawalAt > 0))
+        && (!data.keys().hasAny(['activeWithdrawal']) || data.activeWithdrawal == null || isValidWithdrawalMap(data.activeWithdrawal))
+        && (!data.keys().hasAny(['starterBonusClaimed']) || data.starterBonusClaimed is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll(['uid', 'type', 'amount', 'method', 'detail', 'status', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'type', 'amount', 'method', 'detail', 'status', 'createdAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.type in ['LEVEL_REWARD', 'WITHDRAW']
+        && data.amount is int && data.amount >= 1 && data.amount <= 100000
+        && data.method in ['Level', 'eSewa']
+        && data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 160
+        && data.status in ['CREDITED', 'PENDING_24H']
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().coins == 0
+        && (!incoming().keys().hasAny(['starterBonusClaimed']) || incoming().starterBonusClaimed == false)
+        && incoming().currentLevel == 1
+        && incoming().levelsCompleted == 0
+        && incoming().bestScore == 0
+        && (!incoming().keys().hasAny(['lastWithdrawalAt']) || incoming().lastWithdrawalAt == null)
+        && (!incoming().keys().hasAny(['activeWithdrawal']) || incoming().activeWithdrawal == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Complete unlimited level (+1 coin after ad, advance level)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'currentLevel', 'levelsCompleted', 'bestScore', 'updatedAt'])
+            && incoming().coins == existing().coins + 1
+            && incoming().currentLevel == existing().currentLevel + 1
+            && incoming().levelsCompleted == existing().levelsCompleted + 1
+            && incoming().bestScore >= existing().bestScore
+          )
+          ||
+          // Action 2: Submit eSewa-only withdrawal
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'lastWithdrawalAt', 'activeWithdrawal', 'updatedAt'])
+            && incoming().coins < existing().coins
+            && (existing().coins - incoming().coins) >= 100
+            && incoming().activeWithdrawal != null
+            && (existing().coins - incoming().coins) == incoming().activeWithdrawal.amount
+            && incoming().activeWithdrawal.emailTapped == false
+            && incoming().activeWithdrawal.emailMessageSent == false
+            && incoming().lastWithdrawalAt is int
+            && incoming().lastWithdrawalAt > 0
+          )
+          ||
+          // Action 4: Tap withdrawal email once (locks email option, unlocks Back)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeWithdrawal', 'updatedAt'])
+            && existing().activeWithdrawal != null
+            && existing().activeWithdrawal.emailMessageSent == false
+            && incoming().activeWithdrawal != null
+            && incoming().activeWithdrawal.id == existing().activeWithdrawal.id
+            && incoming().activeWithdrawal.amount == existing().activeWithdrawal.amount
+            && incoming().activeWithdrawal.esewaId == existing().activeWithdrawal.esewaId
+            && incoming().activeWithdrawal.accountName == existing().activeWithdrawal.accountName
+            && incoming().activeWithdrawal.requestedAt == existing().activeWithdrawal.requestedAt
+            && incoming().activeWithdrawal.unlockAt == existing().activeWithdrawal.unlockAt
+            && incoming().activeWithdrawal.emailTapped == true
+            && incoming().activeWithdrawal.emailMessageSent == true
+          )
+          ||
+          // Action 4: One-time removal of previously granted 1000 starter coins
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['coins', 'starterBonusClaimed', 'updatedAt'])
+            && existing().keys().hasAny(['starterBonusClaimed'])
+            && existing().starterBonusClaimed == true
+            && incoming().starterBonusClaimed == false
+            && (
+              (existing().coins >= 1000 && incoming().coins == existing().coins - 1000)
+              || (existing().coins < 1000 && incoming().coins == 0)
+            )
+          )
+          ||
+          // Action 5: Sync Google profile display info
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      match /transactions/{txId} {
+        allow get: if isValidId(userId) && isValidId(txId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(txId)
+          && isOwner(userId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid
+          && getAfter(/databases/$(database)/documents/users/$(userId)).data.updatedAt == request.time;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

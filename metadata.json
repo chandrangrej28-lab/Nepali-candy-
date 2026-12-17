@@ -1,0 +1,6 @@
+{
+  "name": "Nepali Candy",
+  "description": "Online Nepali Candy match-3 with Google Sign-In, unlimited levels, +1 coin per level, level ads, and eSewa withdrawal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
